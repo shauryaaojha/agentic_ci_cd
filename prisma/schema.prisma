@@ -1,0 +1,436 @@
+// This is your Prisma schema file
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// Enums
+// ============================================
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum FailureCategory {
+  TEST_FAILURE
+  LINT_FAILURE
+  TYPE_ERROR
+  BUILD_FAILURE
+  DEPENDENCY_ISSUE
+  ENVIRONMENT_ISSUE
+  UNKNOWN
+}
+
+enum Confidence {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ReviewIntensity {
+  MINIMAL
+  STANDARD
+  THOROUGH
+}
+
+enum CommentStyle {
+  INLINE_ONLY
+  SUMMARY_FIRST
+  MIXED
+}
+
+enum InstallationStatus {
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum ActionType {
+  PR_REVIEW
+  CI_ANALYSIS
+  FIX_SUGGESTION
+  FIX_COMMIT
+  TEST_GENERATION
+  SETTINGS_CHANGE
+  KEY_UPDATE
+  KEY_REVOKE
+  COST_CAP_REACHED
+  AUTO_FIX_LOOP
+}
+
+enum FeedbackType {
+  ACCEPTED
+  REJECTED
+  DISMISSED
+  MODIFIED
+}
+
+enum PipelineStage {
+  REVIEW
+  FIX
+  RETEST
+  MERGE
+  COMPLETED
+  FAILED
+}
+
+// ============================================
+// Core Entities (PRD §13)
+// ============================================
+
+model User {
+  id           String   @id @default(cuid())
+  githubUserId Int      @unique @map("github_user_id")
+  username     String
+  email        String?
+  avatarUrl    String?  @map("avatar_url")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  apiKeys       ApiKeyVaultEntry[]
+  organizations OrganizationMember[]
+
+  @@map("users")
+}
+
+model Organization {
+  id          String   @id @default(cuid())
+  githubOrgId Int      @unique @map("github_org_id")
+  name        String
+  avatarUrl   String?  @map("avatar_url")
+  plan        String   @default("free")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  repositories Repository[]
+  members      OrganizationMember[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String @id @default(cuid())
+  organizationId String @map("organization_id")
+  userId         String @map("user_id")
+  role           String @default("member")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@map("organization_members")
+}
+
+model Repository {
+  id             String   @id @default(cuid())
+  organizationId String?  @map("organization_id")
+  githubRepoId   Int      @unique @map("github_repo_id")
+  owner          String
+  name           String
+  fullName       String   @map("full_name")
+  defaultBranch  String   @default("main") @map("default_branch")
+  language       String?
+  enabled        Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization  Organization?    @relation(fields: [organizationId], references: [id])
+  installation  Installation?
+  settings      RepoSettings?
+  pullRequestJobs PullRequestJob[]
+  ciJobs        CiJob[]
+  auditLogs     AuditLog[]
+  learningPatterns LearningPattern[]
+  pipelines     Pipeline[]
+
+  @@index([owner, name])
+  @@map("repositories")
+}
+
+model Installation {
+  id                   String             @id @default(cuid())
+  repositoryId         String             @unique @map("repository_id")
+  githubInstallationId Int                @unique @map("github_installation_id")
+  status               InstallationStatus @default(ACTIVE)
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@map("installations")
+}
+
+// ============================================
+// Settings (PRD §9.8)
+// ============================================
+
+model RepoSettings {
+  id           String @id @default(cuid())
+  repositoryId String @unique @map("repository_id")
+
+  // Feature toggles
+  prReviewEnabled       Boolean @default(true) @map("pr_review_enabled")
+  ciAnalysisEnabled     Boolean @default(true) @map("ci_analysis_enabled")
+  fixSuggestionsEnabled Boolean @default(true) @map("fix_suggestions_enabled")
+  testGenerationEnabled Boolean @default(true) @map("test_generation_enabled")
+  autoFixEnabled        Boolean @default(false) @map("auto_fix_enabled")
+
+  // Review config
+  reviewIntensity ReviewIntensity @default(STANDARD) @map("review_intensity")
+  commentStyle    CommentStyle    @default(MIXED) @map("comment_style")
+  maxCommentsPerPr Int            @default(15) @map("max_comments_per_pr")
+  postEmptyReview  Boolean        @default(true) @map("post_empty_review")
+
+  // Model config
+  preferredProvider String?  @map("preferred_provider")
+  fallbackProvider  String?  @map("fallback_provider")
+  preferredModel    String?  @map("preferred_model")
+
+  // Cost config
+  maxCostPerTask  Float @default(2.0) @map("max_cost_per_task")
+  maxCostPerMonth Float @default(50.0) @map("max_cost_per_month")
+
+  // Exclusions
+  excludedPatterns String[] @default([]) @map("excluded_patterns")
+
+  // Auto-fix config
+  autoFixRequiresApproval Boolean @default(true) @map("auto_fix_requires_approval")
+  autoFixCategories       String[] @default(["lint-failure", "type-error"]) @map("auto_fix_categories")
+  autoFixMaxRetries       Int     @default(3) @map("auto_fix_max_retries")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@map("repo_settings")
+}
+
+// ============================================
+// Jobs (PRD §13)
+// ============================================
+
+model PullRequestJob {
+  id           String    @id @default(cuid())
+  repositoryId String    @map("repository_id")
+  prNumber     Int       @map("pr_number")
+  prTitle      String?   @map("pr_title")
+  headSha      String    @map("head_sha")
+  baseSha      String    @map("base_sha")
+  status       JobStatus @default(PENDING)
+  provider     String?
+  model        String?
+  tokenCount   Int?      @map("token_count")
+  promptTokens Int?      @map("prompt_tokens")
+  completionTokens Int?  @map("completion_tokens")
+  costUsd      Float?    @map("cost_usd")
+  errorMessage String?   @map("error_message")
+  startedAt    DateTime? @map("started_at")
+  completedAt  DateTime? @map("completed_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  repository     Repository      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  reviewComments ReviewComment[]
+  pipeline       Pipeline?       @relation
+
+  @@index([repositoryId, prNumber])
+  @@index([status])
+  @@map("pull_request_jobs")
+}
+
+model CiJob {
+  id              String          @id @default(cuid())
+  repositoryId    String          @map("repository_id")
+  workflowRunId   Int             @map("workflow_run_id")
+  workflowName    String?         @map("workflow_name")
+  prNumber        Int?            @map("pr_number")
+  failureCategory FailureCategory?@map("failure_category")
+  rootCause       String?         @map("root_cause")
+  recommendation  String?
+  logSnippet      String?         @map("log_snippet")
+  status          JobStatus       @default(PENDING)
+  provider        String?
+  model           String?
+  tokenCount      Int?            @map("token_count")
+  promptTokens    Int?            @map("prompt_tokens")
+  completionTokens Int?           @map("completion_tokens")
+  costUsd         Float?          @map("cost_usd")
+  errorMessage    String?         @map("error_message")
+  startedAt       DateTime?       @map("started_at")
+  completedAt     DateTime?       @map("completed_at")
+  createdAt       DateTime        @default(now()) @map("created_at")
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, workflowRunId])
+  @@index([status])
+  @@map("ci_jobs")
+}
+
+model ReviewComment {
+  id          String     @id @default(cuid())
+  prJobId     String     @map("pr_job_id")
+  filePath    String     @map("file_path")
+  lineNumber  Int        @map("line_number")
+  category    String
+  body        String
+  suggestion  String?
+  confidence  Confidence
+  accepted    Boolean?
+  githubCommentId Int?   @map("github_comment_id")
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  prJob    PullRequestJob @relation(fields: [prJobId], references: [id], onDelete: Cascade)
+  feedback CommentFeedback?
+
+  @@index([prJobId])
+  @@map("review_comments")
+}
+
+// ============================================
+// Model Providers (PRD §9.6)
+// ============================================
+
+model ModelProvider {
+  id           String  @id @default(cuid())
+  name         String  @unique
+  displayName  String  @map("display_name")
+  adapterClass String  @map("adapter_class")
+  isActive     Boolean @default(true) @map("is_active")
+  models       Json    @default("[]") // Available models with pricing
+
+  apiKeys ApiKeyVaultEntry[]
+
+  @@map("model_providers")
+}
+
+model ApiKeyVaultEntry {
+  id           String   @id @default(cuid())
+  userId       String   @map("user_id")
+  providerId   String   @map("provider_id")
+  encryptedKey String   @map("encrypted_key")
+  keyPrefix    String   @map("key_prefix") // First 4 chars for identification
+  lastUsedAt   DateTime? @map("last_used_at")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider ModelProvider @relation(fields: [providerId], references: [id])
+
+  @@unique([userId, providerId])
+  @@map("api_key_vault_entries")
+}
+
+// ============================================
+// Audit Log (PRD §13)
+// ============================================
+
+model AuditLog {
+  id           String     @id @default(cuid())
+  repositoryId String?    @map("repository_id")
+  actionType   ActionType @map("action_type")
+  actor        String
+  description  String?
+  payloadJson  Json?      @map("payload_json")
+  costUsd      Float?     @map("cost_usd")
+  tokenCount   Int?       @map("token_count")
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  repository Repository? @relation(fields: [repositoryId], references: [id])
+
+  @@index([repositoryId, actionType])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================
+// Learning System (Enhancement #2)
+// ============================================
+
+model CommentFeedback {
+  id              String       @id @default(cuid())
+  reviewCommentId String       @unique @map("review_comment_id")
+  feedbackType    FeedbackType @map("feedback_type")
+  modifiedContent String?      @map("modified_content")
+  createdAt       DateTime     @default(now()) @map("created_at")
+
+  reviewComment ReviewComment @relation(fields: [reviewCommentId], references: [id], onDelete: Cascade)
+
+  @@map("comment_feedback")
+}
+
+model LearningPattern {
+  id           String   @id @default(cuid())
+  repositoryId String   @map("repository_id")
+  category     String   // e.g., "naming", "security", "performance"
+  pattern      String   // Description of the learned pattern
+  examples     Json     @default("[]") // Array of example diffs + feedback
+  strength     Float    @default(0.5) // 0.0 = always rejected, 1.0 = always accepted
+  occurrences  Int      @default(1)
+  lastSeenAt   DateTime @default(now()) @map("last_seen_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, category])
+  @@map("learning_patterns")
+}
+
+// ============================================
+// Pipeline / Full Loop (Enhancement #3)
+// ============================================
+
+model Pipeline {
+  id             String        @id @default(cuid())
+  repositoryId   String        @map("repository_id")
+  prJobId        String        @unique @map("pr_job_id")
+  prNumber       Int           @map("pr_number")
+  currentStage   PipelineStage @default(REVIEW) @map("current_stage")
+  autoFixAttempts Int          @default(0) @map("auto_fix_attempts")
+  fixCommitSha   String?       @map("fix_commit_sha")
+  mergeReady     Boolean       @default(false) @map("merge_ready")
+  metadata       Json?
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  repository Repository     @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  prJob      PullRequestJob @relation(fields: [prJobId], references: [id], onDelete: Cascade)
+
+  @@index([repositoryId, prNumber])
+  @@map("pipelines")
+}
+
+// ============================================
+// Cost Tracking (Enhancement #4)
+// ============================================
+
+model CostRecord {
+  id           String   @id @default(cuid())
+  repositoryId String   @map("repository_id")
+  provider     String
+  model        String
+  taskType     String   @map("task_type")
+  promptTokens Int      @map("prompt_tokens")
+  completionTokens Int  @map("completion_tokens")
+  totalTokens  Int      @map("total_tokens")
+  costUsd      Float    @map("cost_usd")
+  jobId        String?  @map("job_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([repositoryId, createdAt])
+  @@index([provider, model])
+  @@map("cost_records")
+}
